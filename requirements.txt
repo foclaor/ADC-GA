@@ -1,0 +1,17 @@
+# Core (tested on torch 2.6 / cu124, RTX 4060 8GB)
+torch>=2.2
+torchvision>=0.17
+diffusers>=0.27
+transformers>=4.38
+accelerate>=0.27
+peft>=0.10
+safetensors>=0.4
+
+# Data & metrics
+numpy>=1.24
+pandas>=2.0
+scipy>=1.10
+pillow>=10.0
+
+# Figures (optional)
+matplotlib>=3.7

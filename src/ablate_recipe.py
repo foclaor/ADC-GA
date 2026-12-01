@@ -1,0 +1,265 @@
+"""论文4 · 缺口④：配方组件消融补全（E-A1）
+配方 = real n + SD1.5 无条件 img2img 生成图（空 prompt、strength 0.20、steps 30、
+       冻结 ResNet-18 类质心余弦冷阈值丢最低 20%、类交错 round-robin 排序），严格等预算 K=1.4n。
+
+━━ 复用 vs 补跑 ━━
+- 空 prompt：复用历史 `repr_aug_v14_raw.csv`（uncond-gen vs cond-gen）。
+- strength 0.20：复用历史 `repr_aug_v14{,_s025,_s035}_raw.csv`。
+- **steps 30**：补跑 steps∈{20,50}（生成侧）。
+- **冷阈值**：补跑「不过滤」臂（生成侧 2n 全保留）。
+- **类交错**：补跑「不打散」臂（训练侧，池顺序保持生成序）。
+
+生成口径与 sota_v19 一致：全源 ×2 draws（=2n），可选冷阈值过滤（keep 80%），可选 round-robin。
+训练口径：K = 1.4n 等预算重采样，dim_lib25 20 epoch、fresh 300–319。
+
+用法（cwd=/root/paper4_dim_v10）：
+  python3 ablate_recipe.py --mode gen            # 生成 steps20/steps50/nofilter 池
+  python3 ablate_recipe.py --mode train --seeds 300:320 --workers 3
+  python3 ablate_recipe.py --mode analyze --seeds 300:320
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import os
+import sys
+import time
+import traceback
+
+import numpy as np
+
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("USE_FLAX", "0")
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+HERE = os.path.dirname(os.path.abspath(__file__))
+for p in ("/root/paper4_dim_v2.5", "/root/paper4_dim_v2"):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+sys.path.insert(0, HERE)
+
+import repr_aug_v14 as RV
+import dim_lib25 as L
+
+LD = L.L
+RESULTS = RV.RESULTS
+POOLDIR = RV.ROOT14 / "base_pool_v19n" / "ablate"
+RAW = RESULTS / "ablate_recipe_raw.csv"
+COLS = ["cell", "arm", "dose", "n_gen", "n_train", "seed", "acc", "sec"]
+CELLS6 = ["dtd:40x2", "cifar100:100x5", "flowers102:102x2", "pets:37x2",
+          "yinpian:65x2:t1", "lc25000:5x5"]
+K_RATIO = 1.4
+EPOCHS = 20
+STRENGTH = 0.20
+STEPS_MAIN = 30
+
+from baseline_sota import round_robin_order, fidelity_keep               # noqa: E402
+
+# (tag, steps, cold_filter)   —— 生成侧变体
+GENVAR = {"pf30": (STEPS_MAIN, True), "nofilt30": (STEPS_MAIN, False),
+          "steps20": (20, True), "steps50": (50, True)}
+# 训练侧臂 → 池 tag + 是否 round-robin
+ARMS = {"full": ("pf30", True), "nofilter": ("nofilt30", False),
+        "steps20": ("steps20", True), "steps50": ("steps50", True),
+        "no_interleave": ("pf30", False)}
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def gpath(tag, cell):
+    return POOLDIR / tag / cell.replace(":", "_") / "pool.pt"
+
+
+def gen_var(tag, cell):
+    import torch
+    import gen_pool as GP
+    steps, cold = GENVAR[tag]
+    c = RV.cell_of(cell)
+    s_x, s_y, t_x, t_y, picked = L.build_split25(
+        c["dataset"], c["n_classes"], c["n_shots"], split_seed=7,
+        test_per_class=c["test_per_class"])
+    n_sup = int(s_y.numel())
+    # 全源 ×2 draws
+    src = torch.arange(n_sup).repeat(2)
+    n_gen = int(src.numel())
+    log(f"[gen] {tag} {cell} n_gen={n_gen} steps={steps} cold={cold} strength={STRENGTH}")
+    pipe = GP.load_pipe()
+    out = torch.empty((n_gen, 3, L.IMG_SIZE, L.IMG_SIZE), dtype=torch.uint8)
+    k, t0 = 0, time.time()
+    while k < n_gen:
+        bs = min(GP.BATCH, n_gen - k)
+        idxs = src[k:k + bs]
+        srcs = [s_x[int(i)] for i in idxs]
+        gens = GP.img2img(pipe, srcs, [""] * bs, strength=STRENGTH, steps=steps)
+        for j in range(bs):
+            out[k + j] = GP.to_224(gens[j])
+        k += bs
+        if k % 80 == 0 or k >= n_gen:
+            log(f"    [{cell}|{tag}] {k}/{n_gen} {time.time()-t0:.0f}s")
+    gy = torch.tensor([int(s_y[int(i)]) for i in src], dtype=torch.long)
+    kept = 1.0
+    if cold:
+        gx, gy2 = fidelity_keep(out, gy, s_x, s_y, np.random.default_rng(0))
+        kept = float(gx.shape[0] / n_gen)
+    else:
+        gx, gy2 = out, gy
+    f = gpath(tag, cell)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"x": gx, "y": gy2, "tag": tag, "cell": cell, "n_train": n_sup,
+                "steps": steps, "strength": STRENGTH, "cold_filter": cold,
+                "kept_frac": kept}, f)
+    log(f"[save] {f} {tuple(gx.shape)} kept={kept:.2f}")
+    del pipe
+    torch.cuda.empty_cache()
+
+
+def mode_gen(cells):
+    for tag in GENVAR:
+        for cell in cells:
+            if gpath(tag, cell).exists():
+                continue
+            try:
+                gen_var(tag, cell)
+            except Exception as ex:
+                log(f"[gen][ERR] {tag}/{cell}: {ex}\n{traceback.format_exc()[-400:]}")
+    log("[gen] done")
+
+
+# ---------------------------------------------------------------- 训练
+def train_one(job):
+    cell, arm, seed = job
+    t0 = time.time()
+    try:
+        import torch
+        torch.set_num_threads(4)
+        tag, rr = ARMS[arm]
+        c = RV.cell_of(cell)
+        s_x, s_y, t_x, t_y = RV.build(c)
+        C = int(max(s_y.max(), t_y.max())) + 1
+        n_sup = int(s_y.numel())
+        K = int(round(K_RATIO * n_sup))
+        d = torch.load(gpath(tag, cell), weights_only=False)
+        gx, gy = d["x"], d["y"]
+        if rr:
+            o = round_robin_order(gy.tolist()); gx, gy = gx[o], gy[o]
+        rng = np.random.default_rng(seed)
+        idx = (np.arange(K) if gy.numel() >= K
+               else np.concatenate([np.arange(gy.numel()),
+                                    rng.choice(gy.numel(), K - gy.numel(), replace=True)]))
+        idx = torch.from_numpy(idx.astype(np.int64))
+        LD.set_seed(seed)
+        m = LD.make_model(C, seed=seed)
+        ds = LD.ConcatSet(LD.TensorSet(s_x, s_y), LD.TensorSet(gx[idx], gy[idx]))
+        acc = LD.train_and_eval(m, ds, LD.TensorSet(t_x, t_y),
+                                LD.TrainCfg(epochs=EPOCHS), seed=seed)
+        return ("ok", {"cell": cell, "arm": arm, "dose": K_RATIO, "n_gen": int(gy.numel()),
+                       "n_train": n_sup, "seed": seed, "acc": float(acc),
+                       "sec": round(time.time() - t0, 1)})
+    except Exception as ex:
+        return ("err", f"{arm}|{cell}|seed{seed}: {ex}\n{traceback.format_exc()[-300:]}")
+
+
+def parse_seeds(s):
+    if ":" in s:
+        a, b = s.split(":"); return list(range(int(a), int(b)))
+    return [int(x) for x in s.split(",")]
+
+
+def mode_train(cells, seeds, arms, workers):
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    import multiprocessing as mp
+    jobs = [(c, a, s) for a in arms for c in cells for s in seeds]
+    done = set()
+    if RAW.exists():
+        for r in csv.DictReader(open(RAW, encoding="utf-8")):
+            done.add((r["cell"], r["arm"], int(r["seed"])))
+    todo = [j for j in jobs if j not in done]
+    log(f"[train] total={len(jobs)} todo={len(todo)}")
+    if not RAW.exists():
+        with open(RAW, "w", encoding="utf-8") as f:
+            f.write(",".join(COLS) + "\n")
+    ctx = mp.get_context("spawn")
+    with open(RAW, "a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+        with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
+            futs = {ex.submit(train_one, j): j for j in todo}
+            for i, fu in enumerate(as_completed(futs)):
+                st, pl = fu.result()
+                if st == "ok":
+                    w.writerow(pl); f.flush()
+                    log(f"[{i+1}/{len(todo)}] {pl['cell']} | {pl['arm']} acc={pl['acc']:.4f} "
+                        f"({pl['sec']}s)")
+                else:
+                    log(f"[{i+1}/{len(todo)}] ERR {pl}")
+
+
+# ---------------------------------------------------------------- 分析
+def mode_analyze(seeds_rng):
+    from scipy import stats
+    sa, sb = (int(x) for x in seeds_rng.split(":"))
+    SEEDS = set(range(sa, sb))
+    new = {}
+    for r in csv.DictReader(open(RAW, encoding="utf-8")):
+        if r["cell"] in CELLS6 and int(r["seed"]) in SEEDS:
+            new.setdefault((r["cell"], r["arm"]), {})[int(r["seed"])] = float(r["acc"])
+
+    def mo(arm):
+        ms = []
+        for c in CELLS6:
+            v = new.get((c, arm), {})
+            ms.append(float(np.mean(list(v.values()))) if v else float("nan"))
+        return ms
+
+    print(f"# E-A1 配方组件消融 · fresh {seeds_rng} · 等预算 1.4n\n")
+    print("| 臂 | " + " | ".join(c.split(":")[0] for c in CELLS6) + " | 6格平均 |")
+    print("|---" * (len(CELLS6) + 2) + "|")
+    NAMES = [("full（配方）", "full"), ("− 冷阈值(不过滤)", "nofilter"),
+             ("steps 20", "steps20"), ("steps 50", "steps50"),
+             ("− 类交错(不打散)", "no_interleave")]
+    for nm, k in NAMES:
+        ms = mo(k)
+        if not np.isfinite(ms).any():
+            continue
+        print(f"| {nm} | " + " | ".join("-" if not np.isfinite(x) else f"{x:.4f}" for x in ms) +
+              f" | **{np.nanmean(ms):.4f}** |")
+    print("\n## 逐项 Δ（相对 full，paired n=120）\n")
+    print("| 剔除/改动 | Δ | p | 判定 |")
+    print("|---|---|---|---|")
+    for nm, k in NAMES[1:]:
+        x, y = [], []
+        for c in CELLS6:
+            a, b = new.get((c, "full"), {}), new.get((c, k), {})
+            sd = sorted(set(a) & set(b))
+            for s in sd:
+                x.append(a[s]); y.append(b[s])
+        if len(x) < 3:
+            continue
+        t, p = stats.ttest_rel(x, y)
+        tag = "显著负向（组件有效）" if (np.mean(x) - np.mean(y) > 0 and p < 0.05) else \
+              ("显著正向（组件有害）" if (np.mean(x) - np.mean(y) < 0 and p < 0.05) else "不显著")
+        print(f"| {nm} | {float(np.mean(x)-np.mean(y)):+.4f} | {p:.3g} | {tag} |")
+    print("\n## 复用历史消融（无新 GPU）\n")
+    print("- 空 prompt：`repr_aug_v14_raw.csv` uncond-gen vs cond-gen（见 archive_law_data/）")
+    print("- strength：`repr_aug_v14{,_s025,_s035}_raw.csv`（0.20 / 0.25 / 0.35）")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", required=True, choices=["gen", "train", "analyze"])
+    ap.add_argument("--cells", default=",".join(CELLS6))
+    ap.add_argument("--methods", default=",".join(ARMS))
+    ap.add_argument("--seeds", default="300:320")
+    ap.add_argument("--workers", type=int, default=3)
+    a = ap.parse_args()
+    cells = [c for c in a.cells.split(",") if c]
+    if a.mode == "gen":
+        mode_gen(cells)
+    elif a.mode == "train":
+        mode_train(cells, parse_seeds(a.seeds), [x for x in a.methods.split(",") if x], a.workers)
+    else:
+        mode_analyze(a.seeds)
+
+
+if __name__ == "__main__":
+    main()

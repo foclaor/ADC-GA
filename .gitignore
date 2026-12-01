@@ -1,0 +1,44 @@
+# ---------- data / weights (not distributed) ----------
+data/
+models/
+pools/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.zip
+*.tar
+*.tar.gz
+
+# ---------- python ----------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# ---------- caches / outputs ----------
+.cache/
+hf_cache/
+figs/
+package*/
+results/*.png
+*.log
+
+# ---------- os / editor ----------
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# ---------- secrets ----------
+# never commit credentials / server scripts
+**/_rc.py
+**/_get.py
+**/_push*.py
+**/_srv*.py
+**/*key*
+**/.*env
+.env
