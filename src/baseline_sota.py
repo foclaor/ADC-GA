@@ -1,23 +1,25 @@
-"""论文4 v19-n 外部 SOTA 基线横向对比（近三年顶会/顶刊生成式扩增）
+"""Paper 4 v19-n external SOTA baseline comparison (generative augmentation from top venues, last 3 years)
 
-实现原则：**同一生成器（SD1.5）、同一面板、同一训练协议、同等合成预算**。
-所有方法均按其论文机制在本生态链上**忠实复现**；因本生态链不含 LLM/分割/textual-inversion
-训练，逐条标注近似点；不做弱化处理（禁稻草人基线）。
+Implementation principles: **same generator (SD1.5), same panel, same training protocol, equal synthesis budget**.
+Every method is **faithfully reproduced** from its paper mechanism inside this ecosystem; because this ecosystem
+has no LLM / segmentation / textual-inversion training, approximation points are flagged item by item;
+no weakening (no straw-man baselines).
 
-| 方法 | 原文机制 | 本实现 | 近似说明 |
+| Method | Original mechanism | This implementation | Approximation note |
 |---|---|---|---|
-| RG (Real Guidance) | 描述性 prompt 文生图，不保前景 | `rg`：T2I，prompt=类名模板 | 原文 prompt 由 LLM 生成；此处用模板替代 |
-| DA-Fusion | 伪 prompt 语义修改 + 强度随机化 | `dafusion`：img2img + 类名 prompt，strength~U(0.2,0.8) | 原文用 textual inversion；此处用类名 prompt |
-| DiffuseMix | 条件 prompt 重塑 + 原图 + fractal 拼接 | `diffusemix`：img2img(类名 prompt) → 2×2 fractal 与原图拼接 | 与原文一致（同 2×2 棋盘） |
-| Diff-Mix | 类间图翻译 + 个性化微调扩散 | `diffmix`：img2img(随机**他类** prompt) → fractal 与原图拼接 | 不做个性化微调（避免额外训练） |
-| DisCL (ICCV25) | 图像引导强度谱 λ + 合成→真实课程 | `discl`：strength∈{0.1,0.3,0.5} 谱池 + 非自适应两段课程 | λ 强引导↔低 strength 映射 |
-| SaSPA | ControlNet(边缘图)+BLIP 主体表示 | **不纳入**：需额外下载 ControlNet(~1.4GB)+BLIP 权重 | 已在回传中明示不可忠实复现 |
-| ALIA/AGA/DALDA | LLM+分割/自适应引导缩放 | **不纳入**：需 LLM、分割模型 | 明示不可忠实复现 |
+| RG (Real Guidance) | descriptive-prompt text2img, no foreground preservation | `rg`: T2I, prompt=class-name template | original prompts are LLM-generated; templates used here |
+| DA-Fusion | pseudo-prompt semantic edit + strength randomization | `dafusion`: img2img + class-name prompt, strength~U(0.2,0.8) | original uses textual inversion; class-name prompts here |
+| DiffuseMix | conditional prompt reshaping + original image + fractal composite | `diffusemix`: img2img(class-name prompt) -> 2x2 fractal composite with the original | same as original (same 2x2 checkerboard) |
+| Diff-Mix | cross-class image translation + personalized diffusion fine-tune | `diffmix`: img2img(random **other-class** prompt) -> fractal composite with the original | no personalized fine-tune (avoids extra training) |
+| DisCL (ICCV25) | image-guided strength spectrum lambda + synthetic->real curriculum | `discl`: strength in {0.1,0.3,0.5} spectrum pool + non-adaptive two-stage curriculum | strong guidance <-> low-strength mapping |
+| SaSPA | ControlNet(edge map)+BLIP subject representation | **not included**: needs extra ControlNet (~1.4GB) + BLIP weights | stated in the report as not faithfully reproducible |
+| ALIA/AGA/DALDA | LLM+segmentation/adaptive guidance scaling | **not included**: needs LLM and segmentation models | stated as not faithfully reproducible |
 
-预算对齐：每个外部方法合成量 = **1.4×n_train**（与本方定稿剂量一致，总 2.4n）。
-保真度过滤：**所有**方法（含本方）统一使用同一冻结 ResNet-18 类质心余弦冷阈值丢最低 20%。
+Budget alignment: each external method synthesizes **1.4xn_train** (matching the ours final dose, 2.4n total).
+Fidelity filter: **all** methods (incl. ours) uniformly use the same frozen ResNet-18 class-centroid cosine
+cold threshold dropping the lowest 20%.
 
-用法（cwd=/root/paper4_dim_v10）：
+Usage (cwd=/root/paper4_dim_v10):
   python3 baseline_sota.py --mode gen --methods rg,dafusion,diffusemix,diffmix,discl
   python3 baseline_sota.py --mode train --seeds 300:320 --methods rg,dafusion,diffusemix,diffmix,discl
   python3 baseline_sota.py --mode analyze
@@ -55,16 +57,16 @@ COLS = ["cell", "method", "dose", "n_gen", "n_train", "seed", "acc", "sec"]
 CELLS6 = ["dtd:40x2", "cifar100:100x5", "flowers102:102x2", "pets:37x2",
           "yinpian:65x2:t1", "lc25000:5x5"]
 METHODS = ["rg", "dafusion", "diffusemix", "diffmix", "discl"]
-RATIO = 1.4                      # 合成/真实 比（与本方定稿一致）
+RATIO = 1.4                      # synthetic/real ratio (matches the ours final dose)
 EPOCHS = 20
 BATCH = 8
 STEPS = 30
 GUIDANCE = 7.5
 
 
-# ---------------------------------------------------------------- 类名
+# ---------------------------------------------------------------- class names
 def class_names(dataset, n_classes):
-    """→ 长度 n_classes 的类名列表，或 None（无类名）。"""
+    """-> list of class names of length n_classes, or None (no class names)."""
     try:
         import torchvision.datasets as D
         root = str(getattr(L, "DATA_DIR",
@@ -97,7 +99,7 @@ DOMAIN = {"yinpian": "a close-up photograph of a traditional Chinese medicine he
 
 
 def prompt_for(cell, names):
-    """返回 (fn(label)->str, 说明)。"""
+    """Return (fn(label)->str, description)."""
     ds = cell.split(":")[0]
     if names:
         def f(c, _n=names, _ds=ds):
@@ -114,9 +116,9 @@ def prompt_for(cell, names):
     return (lambda c, _p=p: _p), "domain prompt (no class names available)"
 
 
-# ---------------------------------------------------------------- 生成
+# ---------------------------------------------------------------- generation
 def fidelity_keep(gx, gy, s_x, s_y, rng):
-    """统一冷阈值保真度过滤：冻结 ResNet-18 类质心余弦，丢最低 20%。"""
+    """Uniform cold-threshold fidelity filter: frozen ResNet-18 class-centroid cosine, drop the lowest 20%."""
     import torch
     C = int(max(s_y.max(), gy.max())) + 1
     enc = RV.frozen_encoder()
@@ -162,11 +164,11 @@ def txt2img(pipe, prompts, steps=STEPS, guidance=GUIDANCE):
 
 
 def gen_one(pipe_i2i, pipe_t2i, method, cell, rng_seed=7):
-    """生成一个方法的池（合成量 = RATIO × n_sup）。"""
+    """Generate the pool of one method (synthesis amount = RATIO x n_sup)."""
     import torch
     import gen_pool as GP
     c = RV.cell_of(cell)
-    # 需要 picked 以取类名
+    # need picked to fetch class names
     try:
         s_x, s_y, t_x, t_y, picked = L.build_split25(
             c["dataset"], c["n_classes"], c["n_shots"], split_seed=7,
@@ -210,7 +212,7 @@ def gen_one(pipe_i2i, pipe_t2i, method, cell, rng_seed=7):
             prompts = [pfn(o) for o in other]
             gens = GP.img2img(pipe_i2i, srcs, prompts, strength=0.6, steps=STEPS)
         elif method == "discl":
-            # 图像引导强度谱 λ∈{0.5,0.7,0.9} ↔ strength∈{0.5,0.3,0.1}
+            # image-guided strength spectrum lambda in {0.5,0.7,0.9} <-> strength in {0.5,0.3,0.1}
             lv = [[0.5, 0.3, 0.1][int(rng.integers(0, 3))] for _ in range(bs)]
             prompts = [pfn(l) for l in labs]
             for j in range(bs):
@@ -248,7 +250,7 @@ def mode_gen(methods, cells):
     import torch
     import gen_pool as GP
     todo = [(m, c) for m in methods for c in cells if not pool_path(m, c).exists()]
-    print(f"[gen] 需造 {len(todo)} 个池", flush=True)
+    print(f"[gen] {len(todo)} pools to build", flush=True)
     if not todo:
         return
     pipe_i2i = GP.load_pipe()
@@ -269,7 +271,7 @@ def mode_gen(methods, cells):
     print("[gen] done", flush=True)
 
 
-# ---------------------------------------------------------------- 训练
+# ---------------------------------------------------------------- training
 def train_one(job):
     cell, method, seed = job
     t0 = time.time()
@@ -329,7 +331,7 @@ def mode_train(cells, seeds, methods, workers):
                     print(f"[{i+1}/{len(todo)}] ERR {pl}", flush=True)
 
 
-# ---------------------------------------------------------------- 分析
+# ---------------------------------------------------------------- analysis
 def mode_analyze(ours_csvs, seeds_rng):
     from scipy import stats
     mine = {}
@@ -351,8 +353,8 @@ def mode_analyze(ours_csvs, seeds_rng):
     def mine_get(cell, arm, dose):
         return {s: v for s, v in mine.get((cell, arm, dose), {}).items() if s in seeds}
 
-    out = [f"# 外部 SOTA 对比（seeds {seeds_rng}）", "",
-           "| 方法 | " + " | ".join(c.split(":")[0] for c in CELLS6) + " | 6格平均 |",
+    out = [f"# External SOTA comparison (seeds {seeds_rng})", "",
+           "| Method | " + " | ".join(c.split(":")[0] for c in CELLS6) + " | 6-cell mean |",
            "|---" * (len(CELLS6) + 2) + "|"]
 
     def row(name, getter):
@@ -370,11 +372,11 @@ def mode_analyze(ours_csvs, seeds_rng):
         OUR[c] = {s: v for s, v in mine.get((c, "real-only", 0.0), {}).items() if s in seeds}
     row("real-only", lambda c: OUR[c])
     row("mixup", lambda c: {s: v for s, v in mine.get((c, "mixup", 0.0), {}).items() if s in seeds})
-    row("**本方 v19-n (gen d1.4)**", lambda c: mine_get(c, "gen", 1.4))
+    row("**ours v19-n (gen d1.4)**", lambda c: mine_get(c, "gen", 1.4))
     for m in METHODS:
         if any((c, m) in base for c in CELLS6):
-            row(f"外部 {m}", lambda c, _m=m: {s: v for s, v in base.get((c, _m), {}).items()
-                                              if s in seeds})
+            row(f"external {m}", lambda c, _m=m: {s: v for s, v in base.get((c, _m), {}).items()
+                                                  if s in seeds})
     out += [""]
 
     def cmp_ours_vs(method):
@@ -393,8 +395,8 @@ def mode_analyze(ours_csvs, seeds_rng):
         t, p = stats.ttest_rel(x, y)
         return float((x - y).mean()), float(p), len(x), sum(1 for d in per if d > 0)
 
-    out += ["## S1/S2 本方 vs 各外部方法（逐 seed 配对）", "",
-            "| 外部方法 | 6格平均 Δ | p | n | 逐格胜 |", "|---|---|---|---|---|"]
+    out += ["## S1/S2 ours vs each external method (per-seed pairing)", "",
+            "| External method | 6-cell mean Δ | p | n | per-cell wins |", "|---|---|---|---|---|"]
     s1 = 0
     for m in METHODS:
         r = cmp_ours_vs(m)
@@ -402,7 +404,7 @@ def mode_analyze(ours_csvs, seeds_rng):
             out.append(f"| {m} | {r[0]:+.4f} | {r[1]:.3g} | {r[2]} | {r[3]}/6 |")
             if r[0] > 0 and r[1] < 0.05:
                 s1 += 1
-    out += ["", f"**S1：显著胜出 {s1} 个外部方法（判据 ≥4）**", ""]
+    out += ["", f"**S1: significant wins over {s1} external methods (criterion >=4)**", ""]
     md = "\n".join(out)
     print(md)
     (RESULTS / "baseline_sota_report.md").write_text(md, encoding="utf-8")

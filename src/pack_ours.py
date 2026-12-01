@@ -1,7 +1,7 @@
-"""打包「本方法」在饮片格产生的数据集（real + 1.4× 无条件 img2img 合成）。
+"""Package the dataset produced by the "ours" method on the yinpian cell (real + 1.4x unconditional img2img).
 
-复用 repro.py 的 build_split / class_names / herb_pinyin / load_pool，不重新实现链路。
-输出：package_ours_yinpian/{dataset,README.md,summary.json,pools}
+Reuses build_split / class_names / herb_pinyin / load_pool from repro.py; the pipeline is not re-implemented.
+Output: package_ours_yinpian/{dataset,README.md,summary.json,pools}
 """
 from __future__ import annotations
 import csv, json, shutil, sys
@@ -27,7 +27,7 @@ def main():
     d = torch.load(R.pool_path(CELL, "old"), weights_only=False)
     gx, gy = d["x"], d["y"]
     K = int(round(K_RATIO * int(s_y.numel())))
-    gx, gy = gx[:K], gy[:K]                      # 池已按类 round-robin 排序，取前缀 K
+    gx, gy = gx[:K], gy[:K]                      # pool is class round-robin sorted; take prefix K
 
     if OUT.exists():
         shutil.rmtree(OUT)
@@ -76,7 +76,7 @@ def main():
 
     shutil.copy2(R.pool_path(CELL, "old"), OUT / "pools" / f"old_{CELL.replace(':','_')}.pt")
 
-    # 保真度快照
+    # fidelity snapshot
     gf = (gx.float() / 255.).reshape(len(gx), -1)
     rf = (s_x.float() / 255.).reshape(len(s_x), -1)
     mad, nn = [], []
@@ -102,42 +102,48 @@ def main():
     }
     (OUT / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    md = f"""# 饮片少样本数据集（本方法生成链路输出）
+    md = f"""# Few-shot yinpian dataset (output of the ours generation pipeline)
 
-- 格：`{CELL}`；类数 **{len(names)}**；真实支持集 **{s_y.numel()}** 张；测试集 **{t_y.numel()}** 张
-- 合成：剂量 **K = 1.4 × {s_y.numel()} = {K}** 张（池 {d['x'].shape[0]} 张中按类 round-robin 取前 K）
-- 训练集合计：**{int(s_y.numel()) + len(gy)}** 张
+- Cell: `{CELL}`; classes **{len(names)}**; real support set **{s_y.numel()}** images;
+  test set **{t_y.numel()}** images
+- Synthesis: dose **K = 1.4 x {s_y.numel()} = {K}** images (first K by class round-robin from a
+  {d['x'].shape[0]}-image pool)
+- Train set total: **{int(s_y.numel()) + len(gy)}** images
 
-## 生成配方（与论文主表 "ours gen d1.4" 一致）
-SD1.5（本地 fp16）· **img2img** · **空 prompt（无条件）** · strength **0.20** · steps **30** · CFG 7.5
-· 每张真实支持图 **2 draws**（{s_y.numel()}×2=258 候选）
-· **冷阈值保真过滤**：按冻结 ResNet-18 类质心余弦，剔除最差 20% → 保留 {d['x'].shape[0]} 张
-· **类内 round-robin** 排序 → 取前缀 K={K}
-· 图像统一 224×224（Resize256 + CenterCrop224），标签=源图类标签
+## Generation recipe (identical to "ours gen d1.4" in the main table)
+SD1.5 (local fp16) · **img2img** · **empty prompt (unconditional)** · strength **0.20** · steps **30** · CFG 7.5
+· **2 draws** per real support image ({s_y.numel()}x2=258 candidates)
+· **Cold-threshold fidelity filter**: class-centroid cosine under a frozen ResNet-18, drop the worst 20%
+  → keep {d['x'].shape[0]}
+· **Intra-class round-robin** ordering → take the prefix K={K}
+· Images normalized to 224x224 (Resize256 + CenterCrop224); label = label of the source image
 
-## 保真度快照（生成 vs 最近真图）
-- 平均像素差 **{summary['fidelity']['mean_abs_diff_0_255']}/255**（中位 {summary['fidelity']['median_abs_diff']}）
-- 最近真图同类率 **{summary['fidelity']['nn_same_class_rate']}**（随机约 1/65≈0.015）
+## Fidelity snapshot (generated vs nearest real image)
+- Mean pixel difference **{summary['fidelity']['mean_abs_diff_0_255']}/255**
+  (median {summary['fidelity']['median_abs_diff']})
+- Nearest-real same-class rate **{summary['fidelity']['nn_same_class_rate']}** (random ~1/65~0.015)
 
-## 目录
+## Layout
 ```
-dataset/train/<idx>_<拼音>/   real_*.png（真实） | gen_*.png（本方法合成）
-dataset/test/<idx>_<拼音>/    test_*.png
+dataset/train/<idx>_<pinyin>/   real_*.png (real) | gen_*.png (ours synthesis)
+dataset/test/<idx>_<pinyin>/    test_*.png
 dataset/metadata.csv          split,class_idx,class_name,file,source,orig_cell
-pools/old_{CELL.replace(':','_')}.pt   生成池原始张量 (x,y)
-summary.json                  规模/配方/保真度
+pools/old_{CELL.replace(':','_')}.pt   raw tensor of the generation pool (x,y)
+summary.json                  scale/recipe/fidelity
 ```
 
-## 复现
+## Reproduction
 ```powershell
 cd paper4_repro_github
 python src/repro.py gen --cells "{CELL}" --pool old --sd models/sd15 --steps 30 --cfg 7.5 --draws 2 --strength 0.2 --drop 0.2
 python src/pack_ours.py
 ```
 
-## 说明
-本包为**单卡 RTX 4060 本地重跑**（服务器不可达期间），与服务器原池同配方、同规模（均 206 张池 / 181 张入训）；
-随机种子与精度差异会使逐图内容与服务器版不同，但统计特征一致。
+## Notes
+This package was **re-run locally on a single RTX 4060** (while the server was unreachable); it uses the same
+recipe and scale as the server original pool (both a 206-image pool / 181 images used for training).
+Differences in random seed and precision change per-image content versus the server version, but the
+statistical characteristics agree.
 """
     (OUT / "README.md").write_text(md, encoding="utf-8")
 

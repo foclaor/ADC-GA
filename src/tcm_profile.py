@@ -1,4 +1,4 @@
-"""产出一份 yinpian 格「本方生成数据集」的画像（规模/类别分布/保真度/多样性）。"""
+"""Profile the 'ours generated dataset' for the yinpian cell (scale/class distribution/fidelity/diversity)."""
 from __future__ import annotations
 import os, sys
 os.environ.setdefault("USE_TF", "0"); os.environ.setdefault("USE_FLAX", "0")
@@ -26,9 +26,10 @@ cnt = np.bincount(gy.numpy(), minlength=ncls)
 print(f"per-class: min={cnt.min()} median={np.median(cnt):.1f} max={cnt.max()} mean={cnt.mean():.2f} "
       f"classes_with_0={int((cnt==0).sum())}")
 K = int(round(1.4 * s_y.numel()))
-print(f"training dose: K=round(1.4*n_sup)={K}  → 抽样自 {n} 张池（类交错 round-robin，超量则重复抽）")
+print(f"training dose: K=round(1.4*n_sup)={K}  → sampled from a pool of {n} "
+      f"(class round-robin; repeated draws when oversampled)")
 
-# 保真度：每张生成图 vs 最近真图
+# Fidelity: each generated image vs its nearest real image
 gf = (gx.float() / 255.).reshape(n, -1)
 rf = (s_x.float() / 255.).reshape(s_x.shape[0], -1)
 mad, rms, nn, near = [], [], [], 0
@@ -43,9 +44,9 @@ for i in range(0, n, 4):
 mad = np.array(mad); rms = np.array(rms); nn = np.array(nn)
 same = float((s_y[nn].numpy() == gy.numpy()).mean())
 print(f"fidelity vs nearest real: |Δ|mean={mad.mean():.1f}/255 ({mad.mean()/255*100:.0f}%) "
-      f"median={np.median(mad):.1f} rms={rms.mean():.1f} | identical={near}/{n} | NN同类率={same:.3f}")
+      f"median={np.median(mad):.1f} rms={rms.mean():.1f} | identical={near}/{n} | NN same-cls={same:.3f}")
 
-# 多样性：生成图两两平均 L2（抽样 150 张）与真图两两平均
+# Diversity: mean pairwise L2 among generated images (150 sampled) vs real images
 def pair_mean(x, cap=150):
     a = (x[:cap].float() / 255.).reshape(min(cap, x.shape[0]), -1)
     s, m = 0.0, 0

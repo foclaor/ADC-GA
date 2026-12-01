@@ -1,9 +1,10 @@
-"""论文4 · 实验与结果章 图表绘制（matplotlib ≥300dpi，SVG+PNG）
-数据来源：archive_law_data/*.csv（历史归档）+ results/higfa_raw.csv + results/ablate_recipe_raw.csv。
+"""Paper 4 - experiments & results chapter figures (matplotlib >=300 dpi, SVG+PNG)
+Data sources: archive_law_data/*.csv (historical archive) + results/higfa_raw.csv + results/ablate_recipe_raw.csv.
 
-图2 阈值效应散点 | 图3 剂量-精度单峰 | 图4 池容量封顶双轴 | 图5 预算主导散点+ρ
-图6 主对比表（含 HiGFA）| 图7 生成可视化 | 图8 配方消融柱状 | 图9 因果反事实
-（图1 管线流程图另用 draw.io XML 交付）
+Fig.2 threshold-effect scatter | Fig.3 dose-accuracy single peak | Fig.4 pool-capacity cap (dual axis)
+Fig.5 budget-dominance scatter + rho | Fig.6 main comparison table (incl. HiGFA) | Fig.7 generation viz
+Fig.8 recipe ablation bars | Fig.9 causal counterfactual
+(Fig.1 pipeline flow chart is delivered separately as draw.io XML)
 """
 from __future__ import annotations
 
@@ -58,11 +59,11 @@ def fig3():
         y = d.loc[c].astype(float)
         ax.plot(y.index, y.values, marker="o", ms=3, lw=1.2, color=CB[i % len(CB)], label=c)
     ax.axvspan(1.1, 1.4, color="#55A868", alpha=.12, label="peak band 1.1–1.4")
-    # 新 HiGFA 作为该剂量档上的方法参照（6 格均值）
+    # new HiGFA as the method reference at this dose band (6-cell mean)
     h = os.path.join(HERE, "results", "higfa_report.md")
     if os.path.exists(h):
         for ln in open(h, encoding="utf-8"):
-            if ln.startswith("| HiGFA") or "HiGFA (忠实复现)" in ln:
+            if ln.startswith("| HiGFA") or "HiGFA (faithful reproduction)" in ln:
                 v = ln.strip("|\n").split("|")[-1].strip().strip("*")
                 try:
                     ax.axhline(float(v), ls="--", c=CB[3], lw=1.4,
@@ -132,9 +133,10 @@ def _cell_means(d, arm, cells):
 
 
 def fig6():
-    """主对比表（fresh 300–319，严格等预算 1.4n）—— v21 更新：含新入选 2 个。
-    数据源：baseline_sota_raw.csv（既有外部） + fair_final_raw.csv（本方） + cand_baselines_raw.csv（v21 候选）。
-    按指令：不含 SaSPA / HiGFA / BLIP。
+    """Main comparison table (fresh 300-319, strictly equal budget 1.4n) - v21 update: includes 2 new entries.
+    Data sources: baseline_sota_raw.csv (existing external) + fair_final_raw.csv (ours) +
+    cand_baselines_raw.csv (v21 candidates).
+    Per protocol: SaSPA / HiGFA / BLIP excluded.
     """
     cells = ["dtd:40x2", "cifar100:100x5", "flowers102:102x2", "pets:37x2",
              "yinpian:65x2:t1", "lc25000:5x5"]
@@ -142,13 +144,13 @@ def fig6():
     fair = pd.read_csv(os.path.join(HERE, "fair_final_raw.csv"))
     candf = os.path.join(HERE, "cand_baselines_raw.csv")
     if not os.path.exists(candf):
-        print("[fig6] skip (cand_baselines_raw.csv 未生成)"); return
+        print("[fig6] skip (cand_baselines_raw.csv not generated)"); return
     cand = pd.read_csv(candf)
 
     ours = _cell_means(fair, "ours", cells)
     ext = [
         ("DisCL (ICCV'25)", _cell_means(base, "discl", cells)),
-        ("DiffuseMix (CVPR'24) *new", _cell_means(cand, "diffusemix", cells)),   # v21 忠实复现
+        ("DiffuseMix (CVPR'24) *new", _cell_means(cand, "diffusemix", cells)),   # v21 faithful reproduction
         ("DA-Fusion (2023)", _cell_means(base, "dafusion", cells)),
         ("RG (2022)", _cell_means(base, "rg", cells)),
         ("DiFF-II (CVPR'25) *new", _cell_means(cand, "diffii", cells)),
@@ -166,7 +168,7 @@ def fig6():
     ax.axis("off")
     tb = ax.table(cellText=data, colLabels=hdr, loc="center", cellLoc="center")
     tb.auto_set_font_size(False); tb.set_fontsize(8); tb.scale(1, 1.35)
-    for j in range(len(hdr)):                       # 本方行加粗
+    for j in range(len(hdr)):                       # bold the ours row
         tb[(1, j)].set_text_props(fontweight="bold")
     ax.set_title("Fig.6 Main comparison (fresh 300-319, equal budget 1.4x; *new = v21 selected)\n"
                  "SaSPA / HiGFA excluded per protocol", pad=14, fontsize=10)
@@ -177,7 +179,7 @@ def fig6():
 def fig8():
     p = os.path.join(HERE, "results", "ablate_recipe_raw.csv")
     if not os.path.exists(p):
-        print("[fig8] skip (ablate 未生成)"); return
+        print("[fig8] skip (ablate not generated)"); return
     d = pd.read_csv(p)
     m = d.groupby(["arm", "cell"]).acc.mean().groupby("arm").mean()
     order = [a for a in ["full", "nofilter", "steps20", "steps50", "no_interleave"] if a in m.index]

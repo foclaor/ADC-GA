@@ -70,5 +70,7 @@ Provide them and add their directory to `sys.path`.
 - `repro.py` and `pack_ours.py` are self-contained and run out of the box; the other scripts keep
   their original research-environment paths.
 - Set the `HERB_JSON` environment variable to point to a herb-attribute JSON (a generic prompt is
-  used otherwise).
+  used otherwise). The optional keyword sidecar `data/herb_keywords.json` (override with
+  `HERB_KEYWORDS`) maps herb trait terms to English phrases; without it the attribute-based
+  prompts fall back to the generic default.
 - Datasets and weights are large and subject to third-party licenses, so they are git-ignored.

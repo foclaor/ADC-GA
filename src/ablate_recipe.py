@@ -1,19 +1,21 @@
-"""论文4 · 缺口④：配方组件消融补全（E-A1）
-配方 = real n + SD1.5 无条件 img2img 生成图（空 prompt、strength 0.20、steps 30、
-       冻结 ResNet-18 类质心余弦冷阈值丢最低 20%、类交错 round-robin 排序），严格等预算 K=1.4n。
+"""Paper 4 - gap 4: recipe-component ablation completion (E-A1)
+Recipe = real n + SD1.5 unconditional img2img generated images (empty prompt, strength 0.20, steps 30,
+         frozen ResNet-18 class-centroid cosine cold threshold dropping the lowest 20%, class interleaving
+         round-robin ordering), strictly equal budget K=1.4n.
 
-━━ 复用 vs 补跑 ━━
-- 空 prompt：复用历史 `repr_aug_v14_raw.csv`（uncond-gen vs cond-gen）。
-- strength 0.20：复用历史 `repr_aug_v14{,_s025,_s035}_raw.csv`。
-- **steps 30**：补跑 steps∈{20,50}（生成侧）。
-- **冷阈值**：补跑「不过滤」臂（生成侧 2n 全保留）。
-- **类交错**：补跑「不打散」臂（训练侧，池顺序保持生成序）。
+-- reuse vs. re-run --
+- Empty prompt: reuse the historical `repr_aug_v14_raw.csv` (uncond-gen vs cond-gen).
+- strength 0.20: reuse the historical `repr_aug_v14{,_s025,_s035}_raw.csv`.
+- **steps 30**: re-run steps in {20,50} (generation side).
+- **Cold threshold**: re-run the "no filter" arm (generation side, keep all 2n).
+- **Class interleaving**: re-run the "no shuffle" arm (training side, pool order kept as generated).
 
-生成口径与 sota_v19 一致：全源 ×2 draws（=2n），可选冷阈值过滤（keep 80%），可选 round-robin。
-训练口径：K = 1.4n 等预算重采样，dim_lib25 20 epoch、fresh 300–319。
+Generation protocol same as sota_v19: all sources x2 draws (=2n), optional cold-threshold filter (keep 80%),
+optional round-robin.
+Training protocol: K = 1.4n equal-budget resampling, dim_lib25 20 epochs, fresh 300-319.
 
-用法（cwd=/root/paper4_dim_v10）：
-  python3 ablate_recipe.py --mode gen            # 生成 steps20/steps50/nofilter 池
+Usage (cwd=/root/paper4_dim_v10):
+  python3 ablate_recipe.py --mode gen            # generate steps20/steps50/nofilter pools
   python3 ablate_recipe.py --mode train --seeds 300:320 --workers 3
   python3 ablate_recipe.py --mode analyze --seeds 300:320
 """
@@ -54,10 +56,10 @@ STEPS_MAIN = 30
 
 from baseline_sota import round_robin_order, fidelity_keep               # noqa: E402
 
-# (tag, steps, cold_filter)   —— 生成侧变体
+# (tag, steps, cold_filter)   -- generation-side variants
 GENVAR = {"pf30": (STEPS_MAIN, True), "nofilt30": (STEPS_MAIN, False),
           "steps20": (20, True), "steps50": (50, True)}
-# 训练侧臂 → 池 tag + 是否 round-robin
+# training-side arm -> pool tag + whether to round-robin
 ARMS = {"full": ("pf30", True), "nofilter": ("nofilt30", False),
         "steps20": ("steps20", True), "steps50": ("steps50", True),
         "no_interleave": ("pf30", False)}
@@ -80,7 +82,7 @@ def gen_var(tag, cell):
         c["dataset"], c["n_classes"], c["n_shots"], split_seed=7,
         test_per_class=c["test_per_class"])
     n_sup = int(s_y.numel())
-    # 全源 ×2 draws
+    # all sources x2 draws
     src = torch.arange(n_sup).repeat(2)
     n_gen = int(src.numel())
     log(f"[gen] {tag} {cell} n_gen={n_gen} steps={steps} cold={cold} strength={STRENGTH}")
@@ -126,7 +128,7 @@ def mode_gen(cells):
     log("[gen] done")
 
 
-# ---------------------------------------------------------------- 训练
+# ---------------------------------------------------------------- training
 def train_one(job):
     cell, arm, seed = job
     t0 = time.time()
@@ -194,7 +196,7 @@ def mode_train(cells, seeds, arms, workers):
                     log(f"[{i+1}/{len(todo)}] ERR {pl}")
 
 
-# ---------------------------------------------------------------- 分析
+# ---------------------------------------------------------------- analysis
 def mode_analyze(seeds_rng):
     from scipy import stats
     sa, sb = (int(x) for x in seeds_rng.split(":"))
@@ -211,20 +213,20 @@ def mode_analyze(seeds_rng):
             ms.append(float(np.mean(list(v.values()))) if v else float("nan"))
         return ms
 
-    print(f"# E-A1 配方组件消融 · fresh {seeds_rng} · 等预算 1.4n\n")
-    print("| 臂 | " + " | ".join(c.split(":")[0] for c in CELLS6) + " | 6格平均 |")
+    print(f"# E-A1 recipe-component ablation · fresh {seeds_rng} · equal budget 1.4n\n")
+    print("| arm | " + " | ".join(c.split(":")[0] for c in CELLS6) + " | 6-cell mean |")
     print("|---" * (len(CELLS6) + 2) + "|")
-    NAMES = [("full（配方）", "full"), ("− 冷阈值(不过滤)", "nofilter"),
+    NAMES = [("full (recipe)", "full"), ("- cold threshold (no filter)", "nofilter"),
              ("steps 20", "steps20"), ("steps 50", "steps50"),
-             ("− 类交错(不打散)", "no_interleave")]
+             ("- class interleaving (no shuffle)", "no_interleave")]
     for nm, k in NAMES:
         ms = mo(k)
         if not np.isfinite(ms).any():
             continue
         print(f"| {nm} | " + " | ".join("-" if not np.isfinite(x) else f"{x:.4f}" for x in ms) +
               f" | **{np.nanmean(ms):.4f}** |")
-    print("\n## 逐项 Δ（相对 full，paired n=120）\n")
-    print("| 剔除/改动 | Δ | p | 判定 |")
+    print("\n## Per-item Δ (vs full, paired n=120)\n")
+    print("| Removed/changed | Δ | p | Verdict |")
     print("|---|---|---|---|")
     for nm, k in NAMES[1:]:
         x, y = [], []
@@ -236,12 +238,12 @@ def mode_analyze(seeds_rng):
         if len(x) < 3:
             continue
         t, p = stats.ttest_rel(x, y)
-        tag = "显著负向（组件有效）" if (np.mean(x) - np.mean(y) > 0 and p < 0.05) else \
-              ("显著正向（组件有害）" if (np.mean(x) - np.mean(y) < 0 and p < 0.05) else "不显著")
+        tag = "sig. negative (component effective)" if (np.mean(x) - np.mean(y) > 0 and p < 0.05) else \
+              ("sig. positive (component harmful)" if (np.mean(x) - np.mean(y) < 0 and p < 0.05) else "n.s.")
         print(f"| {nm} | {float(np.mean(x)-np.mean(y)):+.4f} | {p:.3g} | {tag} |")
-    print("\n## 复用历史消融（无新 GPU）\n")
-    print("- 空 prompt：`repr_aug_v14_raw.csv` uncond-gen vs cond-gen（见 archive_law_data/）")
-    print("- strength：`repr_aug_v14{,_s025,_s035}_raw.csv`（0.20 / 0.25 / 0.35）")
+    print("\n## Reused historical ablation (no new GPU)\n")
+    print("- Empty prompt: `repr_aug_v14_raw.csv` uncond-gen vs cond-gen (see archive_law_data/)")
+    print("- strength: `repr_aug_v14{,_s025,_s035}_raw.csv` (0.20 / 0.25 / 0.35)")
 
 
 def main():

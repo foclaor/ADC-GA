@@ -1,40 +1,41 @@
-"""论文4 v19 —— SOTA 生成式扩增：剂量封顶突破 + 混合臂
-（承接 v18「未饱和先验标定」；严格限定在「只动怎么喂」两轴：剂量 + 强度）
+"""Paper 4 v19 - SOTA generative augmentation: breaking the dose cap + mixed arm
+(follows v18 "unsaturated prior calibration"; strictly limited to the two "how to feed" axes: dose + strength)
 
-━━ 关键诊断（本轮新发现，破案 v18 结构性死因）━━
-旧池 gen_pool_v14_* 的 frac 是**相对池容量**而非相对训练集：
-  池容量 = nmax = 0.5·n_sup，保真度滤 20% → 实际可用 = 0.4·n_sup。
-  因此 frac=1.0 只是 0.4× 训练集，剂量轴被池容量**封顶在 0.4 倍**，
-  1×/1.5× 从未被测试。dtd/pets/flowers 的剂量峰恰落在封顶处(f*=1.0)
-  → 真实峰大概率在池外 → v18「≥4/6 不可达」有解。
+-- key diagnosis (new this round; explains v18's structural death) --
+In the old pool gen_pool_v14_*, frac was **relative to pool capacity** rather than to the train set:
+  pool capacity = nmax = 0.5*n_sup, the fidelity filter drops 20% -> actually usable = 0.4*n_sup.
+  So frac=1.0 is only 0.4x the train set; the dose axis was **capped at 0.4x** by pool capacity,
+  and 1x/1.5x were never tested. The dose peaks of dtd/pets/flowers land exactly at the cap (f*=1.0)
+  -> the true peak is most likely beyond the pool -> v18's ">=4/6 unreachable" has a solution.
 
-━━ v19 机制（唯一变化轴）━━
-1) 造新池 gen_pool_v19_s020：**全源 × 2 draws @ s0.20**
-   （旧池只用 50% 源 × 1 draw）→ 池容量 1.6·n_sup，剂量轴解锁到 1.5×。
-   保存前做**类交错 round-robin 排序**：任意前缀的类覆盖都均衡
-   （免费修复旧池「前缀类偏斜」，使嵌套剂量前缀不再欠某些类）。
-2) 剂量阶梯 d ∈ {0.4, 0.6, 0.8, 1.0, 1.5} × n_train（新池嵌套前缀）。
-3) 混合臂 gen-mix = mixup(n_train) + gen(d0.4@0.20)：
-   兼容 mixup 在 flowers/lc 的微弱优势与 gen 在其余 4 格的强优势。
+-- v19 mechanism (the only changed axis) --
+1) Build a new pool gen_pool_v19_s020: **all sources x 2 draws @ s0.20**
+   (the old pool used only 50% of sources x 1 draw) -> pool capacity 1.6*n_sup, dose axis unlocked to 1.5x.
+   Before saving, apply a **class-interleaving round-robin sort**: every prefix has balanced class coverage
+   (a free fix for the old pool's "prefix class skew", so nested dose prefixes no longer under-serve some classes).
+2) Dose ladder d in {0.4, 0.6, 0.8, 1.0, 1.5} x n_train (nested prefixes of the new pool).
+3) Mixed arm gen-mix = mixup(n_train) + gen(d0.4@0.20):
+   reconciles mixup's slight edge on flowers/lc with gen's strong edge on the other 4 cells.
 
-━━ 预注册判据（跑之前写死，禁 post-hoc）━━
-P1 剂量突破：new-gen 最优 d 显著优于 real-only（配对 p<0.05）在 ≥4/6 格；
-   且 new-gen 最优 d 显著优于**旧池满剂量**(0.4×, s0.20/0.25)在 ≥3/6 格。
-P2 域外锚点：TCM yinpian:65x2:t1 增益 ≥ +0.15（相对 real-only）。
-P3 全局固定配方：单一 d* 在 6 格平均 ≥ mixup 平均，且配对不显著差于 mixup。
-P4 混合臂：gen-mix ≥ max(mixup, gen) 在 ≥4/6 格（配对）。
-判定：P1∧P2 为主判据；P3/P4 决定最终 SOTA 配方形态。
+-- pre-registered criteria (fixed before running, no post-hoc) --
+P1 dose breakthrough: new-gen's best d significantly beats real-only (paired p<0.05) on >=4/6 cells;
+   and new-gen's best d significantly beats **the old pool at full dose** (0.4x, s0.20/0.25) on >=3/6 cells.
+P2 out-of-domain anchor: TCM yinpian:65x2:t1 gain >= +0.15 (relative to real-only).
+P3 global fixed recipe: a single d* has a 6-cell mean >= the mixup mean and is not significantly worse
+   than mixup in pairing.
+P4 mixed arm: gen-mix >= max(mixup, gen) on >=4/6 cells (paired).
+Verdict: P1 and P2 are the primary criteria; P3/P4 decide the final SOTA recipe form.
 
-━━ 协议铁律 ━━
-seed 配对 t 检验；开发 seed 100–119（与 dosediv 配对）；
-最终验证用**全新 seed 200–219**（防 winner's curse）。
-禁 post-hoc 选格；禁改判据；大规模删除/新占盘先回报。
+-- protocol iron rules --
+seed-paired t-tests; development seeds 100-119 (paired with dosediv);
+final validation uses **brand-new seeds 200-219** (against the winner's curse).
+No post-hoc cell selection; no changing criteria; report before large-scale deletion / new disk usage.
 
-用法（cwd=/root/paper4_dim_v10）：
-  python3 sota_v19.py --mode gen --cells lc25000:5x5      # 1 格冒烟造池
-  python3 sota_v19.py --mode gen                          # 全 6 格造池
-  python3 sota_v19.py --mode train --cells lc25000:5x5 --seeds 100:102   # 冒烟
-  python3 sota_v19.py --mode train --workers 3            # 全量（dev seeds）
+Usage (cwd=/root/paper4_dim_v10):
+  python3 sota_v19.py --mode gen --cells lc25000:5x5      # 1-cell smoke pool build
+  python3 sota_v19.py --mode gen                          # build pools for all 6 cells
+  python3 sota_v19.py --mode train --cells lc25000:5x5 --seeds 100:102   # smoke test
+  python3 sota_v19.py --mode train --workers 3            # full run (dev seeds)
   python3 sota_v19.py --mode train --workers 3 --seeds 200:220 --tag clean
   python3 sota_v19.py --mode analyze
 """
@@ -57,7 +58,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 for p in ("/root/paper4_dim_v2.5", "/root/paper4_dim_v2"):
     if p not in sys.path:
         sys.path.insert(0, p)
-# 必须置顶：/root/paper4_dim_v2 下有同名旧副本 repr_aug_v14.py（无 paths_for）
+# must come first: /root/paper4_dim_v2 holds an older same-named copy of repr_aug_v14.py (no paths_for)
 sys.path.insert(0, HERE)
 
 import repr_aug_v14 as RV
@@ -75,9 +76,9 @@ OLD_RAW = RESULTS / "dosediv_v16_raw.csv"
 CELLS6 = ["dtd:40x2", "cifar100:100x5", "flowers102:102x2", "pets:37x2",
           "yinpian:65x2:t1", "lc25000:5x5"]
 
-S_GEN = 0.20                      # v19 统一生成强度（v16 揭示 0.20 为 TCM/低强度最优平台）
-DRAWS = 2                         # 每源 draw 数 → 池容量 1.6·n_sup（滤 20% 后）
-DOSES = [0.4, 0.6, 0.8, 1.0, 1.5]  # 相对 n_train 的剂量阶梯
+S_GEN = 0.20                      # v19 unified strength (v16: 0.20 is the TCM/low-strength optimum)
+DRAWS = 2                         # draws per source -> pool capacity 1.6*n_sup (after the 20% filter)
+DOSES = [0.4, 0.6, 0.8, 1.0, 1.5]  # dose ladder relative to n_train
 EPOCHS = 20
 COLS = ["cell", "arm", "strength", "dose", "n_gen", "n_train", "seed", "acc", "sec"]
 
@@ -85,13 +86,14 @@ SEEDS_DEV = list(range(100, 120))
 SEEDS_CLEAN = list(range(200, 220))
 
 
-# ---------------------------------------------------------------- 工具
+# ---------------------------------------------------------------- utils
 def pool_path(cell):
     return POOL19 / cell.replace(":", "_") / "uncond-gen.pt"
 
 
 def round_robin_order(ys):
-    """类交错排序：任意前缀的类分布都尽量均衡（嵌套剂量不再欠某些类）。"""
+    """Class-interleaving sort: every prefix has a distribution as balanced as possible
+    (nested doses no longer under-serve some classes)."""
     by_cls = {}
     for i, c in enumerate(ys):
         by_cls.setdefault(int(c), []).append(i)
@@ -107,7 +109,7 @@ def round_robin_order(ys):
     return order
 
 
-# ---------------------------------------------------------------- 造池
+# ---------------------------------------------------------------- pool building
 def gen_cell(pipe, name, verbose=True):
     import torch
     import gen_pool as GP
@@ -120,7 +122,7 @@ def gen_cell(pipe, name, verbose=True):
 
     xs, ys = [], []
     for d in range(DRAWS):
-        torch.manual_seed(2000 + 137 * d)      # 每 draw 固定噪声流（可复现）
+        torch.manual_seed(2000 + 137 * d)      # fixed noise stream per draw (reproducible)
         ox = torch.empty((n_sup, 3, L.IMG_SIZE, L.IMG_SIZE), dtype=torch.uint8)
         k, t0 = 0, time.time()
         while k < n_sup:
@@ -136,7 +138,8 @@ def gen_cell(pipe, name, verbose=True):
     gx = torch.cat(xs, 0)
     gy = torch.cat(ys, 0)
 
-    # 保真度过滤（与 v14 完全同一条冷阈值：冻结 ImageNet ResNet-18 类质心余弦，丢最低 20%）
+    # fidelity filter (the exact same cold threshold as v14: frozen ImageNet ResNet-18 class-centroid
+    # cosine, drop the lowest 20%)
     enc = RV.frozen_encoder()
     Ftr = RV.embed(enc, s_x)
     cen = []
@@ -153,7 +156,7 @@ def gen_cell(pipe, name, verbose=True):
     gx, gy = gx[keep], gy[keep]
     del enc
 
-    # 类交错排序（关键：让嵌套剂量前缀类覆盖均衡）
+    # class-interleaving sort (key: balanced class coverage in nested dose prefixes)
     order = round_robin_order(gy.tolist())
     gx = gx[order]
     gy = gy[order]
@@ -171,9 +174,9 @@ def gen_cell(pipe, name, verbose=True):
 def mode_gen(cells):
     import gen_pool as GP
     todo = [n for n in cells if not pool_path(n).exists()]
-    print(f"[gen] 需造 {len(todo)} 个池: {todo}", flush=True)
+    print(f"[gen] {len(todo)} pools to build: {todo}", flush=True)
     if not todo:
-        print("[gen] 无需造池", flush=True)
+        print("[gen] no pool to build", flush=True)
         return
     pipe = GP.load_pipe()
     print("[pipe] ready", flush=True)
@@ -184,7 +187,7 @@ def mode_gen(cells):
     print("[gen] done", flush=True)
 
 
-# ---------------------------------------------------------------- 训练
+# ---------------------------------------------------------------- training
 def _load_pool(cell, dose, n_sup):
     import torch
     f = pool_path(cell)
@@ -219,15 +222,15 @@ def train_one(job):
         elif arm == "gen":
             got = _load_pool(cell, dose, n_sup)
             if got is None:
-                raise FileNotFoundError(f"池缺失 {cell}")
+                raise FileNotFoundError(f"pool missing {cell}")
             ax, ay = got
             sets.append(LD.TensorSet(ax, ay)); n_gen = int(ay.numel())
         elif arm == "gen-old":
-            # 同剂量对照：旧池（50%源×1draw、无类交错）满量 = 0.4×n_train
+            # same-dose control: old pool (50% sources x 1 draw, no class interleaving), full = 0.4*n_train
             import torch as _t
             f = RV.paths_for(S_GEN)[0] / cell.replace(":", "_") / "uncond-gen.pt"
             if not f.exists():
-                raise FileNotFoundError(f"旧池缺失 {cell}")
+                raise FileNotFoundError(f"old pool missing {cell}")
             d = _t.load(f, weights_only=False)
             n = max(min(int(round(n_sup * dose)), int(d["y"].numel())), 1)
             sets.append(LD.TensorSet(d["x"][:n], d["y"][:n])); n_gen = n
@@ -236,7 +239,7 @@ def train_one(job):
             sets.append(LD.TensorSet(ax, ay)); n_gen = n_sup
             got = _load_pool(cell, dose, n_sup)
             if got is None:
-                raise FileNotFoundError(f"池缺失 {cell}")
+                raise FileNotFoundError(f"pool missing {cell}")
             gx, gy = got
             sets.append(LD.TensorSet(gx, gy)); n_gen += int(gy.numel())
         else:
@@ -297,7 +300,7 @@ def mode_train(cells, seeds, workers, tag, arms=None, doses=None):
                     print(f"[{i+1}/{len(todo)}] ERR {pl}", flush=True)
 
 
-# ---------------------------------------------------------------- 分析
+# ---------------------------------------------------------------- analysis
 def _load_raw(path):
     if not path.exists():
         return []
@@ -336,15 +339,15 @@ def mode_analyze():
         t, p = stats.ttest_rel(x, y)
         return float((x - y).mean()), float(p), len(sd)
 
-    out = ["# v19 · SOTA 扩增（剂量封顶突破 + 混合臂）", ""]
+    out = ["# v19 - SOTA augmentation (dose-cap breakthrough + mixed arm)", ""]
     use = collect(clean) if clean else A
     stage = "clean(200-219)" if clean else "dev(100-119)"
-    out += [f"数据源：`{RAW_CLEAN.name if clean else RAW_DEV.name}`  阶段：**{stage}**", ""]
+    out += [f"Data source: `{RAW_CLEAN.name if clean else RAW_DEV.name}`  stage: **{stage}**", ""]
 
-    # 汇总表
-    out += ["## 每格臂表（mean±std，相对 real-only 的 Δ）", "",
+    # summary table
+    out += ["## Per-cell arm table (mean±std, Δ relative to real-only)", "",
             "| cell | real-only | mixup | " + " | ".join(f"gen d{d}" for d in DOSES)
-            + " | gen-mix d0.4 | 旧池满量(0.4x) |", "",
+            + " | gen-mix d0.4 | old pool full (0.4x) |", "",
             "|---|" + "---|" * (2 + len(DOSES) + 2)]
     summary = {}
     for cell in CELLS6:
@@ -361,7 +364,7 @@ def mode_analyze():
             m = float(np.mean(list(dd.values())))
             pr = paired(dd, ro)
             return f"{m:.4f}({m-ro_m:+.4f})" + ("" if (pr and pr[1] >= 0.05) else "*")
-        # 旧池满量（优先用本 CSV 内的 gen-old 臂，保证 seed 配对；否则回退 dosediv 旧数据）
+        # old pool at full dose (prefer the gen-old arm here so seeds stay paired; else fall back)
         oldg = use.get((cell, "gen-old", 0.4))
         if not oldg:
             for s in (0.20, 0.25):
@@ -374,9 +377,9 @@ def mode_analyze():
                    + fmt(row[("gen-mix", 0.4)]) + " | " + old_s + " |")
         summary[cell] = (ro_m, row, oldg, ro)
 
-    # P1 剂量突破
-    out += ["", "## P1 剂量突破（new-gen 最优 d vs real-only；vs 旧池满量）", "",
-            "| cell | best-d | Δ(real-only) | p | Δ(旧池满量) | p |", "|---|---|---|---|---|---|"]
+    # P1 dose breakthrough
+    out += ["", "## P1 dose breakthrough (new-gen best d vs real-only; vs old pool at full dose)", "",
+            "| cell | best-d | Δ(real-only) | p | Δ(old pool full) | p |", "|---|---|---|---|---|---|"]
     p1a = p1b = 0
     for cell in CELLS6:
         if cell not in summary:
@@ -401,11 +404,11 @@ def mode_analyze():
         o2 = (f"{pr2[0]:+.4f} | {pr2[1]:.4f}" + (" ✅" if sigB else "")) if pr2 else "— | —"
         a2 = f"{pr[0]:+.4f} | {pr[1]:.4f} {'✅' if sigA else ''}" if pr else "— | —"
         out.append(f"| {cell} | d{bd} | {a2} | {o2} |")
-    out += ["", f"**P1a 显著优于 real-only：{p1a}/6 格**（判据 ≥4）",
-            f"**P1b 显著优于旧池满量：{p1b}/6 格**（判据 ≥3）", ""]
+    out += ["", f"**P1a significantly beats real-only: {p1a}/6 cells** (criterion >=4)",
+            f"**P1b significantly beats the old pool at full dose: {p1b}/6 cells** (criterion >=3)", ""]
 
     # P2 TCM
-    out += ["## P2 TCM 域外锚点（yinpian:65x2:t1）", ""]
+    out += ["## P2 TCM out-of-domain anchor (yinpian:65x2:t1)", ""]
     cell = "yinpian:65x2:t1"
     if cell in summary:
         ro_m, row, oldg, ro = summary[cell]
@@ -418,14 +421,14 @@ def mode_analyze():
                     best, bd = m, d
         pr = paired(row[("gen", bd)], ro)
         if pr:
-            out += [f"best-d=d{bd}：Δ={pr[0]:+.4f}（p={pr[1]:.4f}）→ "
-                    f"{'✅ 达 +0.15' if pr[0] >= 0.15 else '❌ 未达 +0.15'}（判据 ≥+0.15）", ""]
+            out += [f"best-d=d{bd}: Δ={pr[0]:+.4f} (p={pr[1]:.4f}) -> "
+                    f"{'✅ reaches +0.15' if pr[0] >= 0.15 else '❌ below +0.15'} (criterion >=+0.15)", ""]
         else:
-            out += [f"best-d=d{bd}：样本不足，无法配对", ""]
+            out += [f"best-d=d{bd}: insufficient samples, cannot pair", ""]
 
-    # P3 全局固定配方
-    out += ["## P3 全局固定配方（单一 d* 跨 6 格；对比 mixup）", "",
-            "| d | 平均 R(6格) | vs mixup 平均Δ | 配对p |", "|---|---|---|---|"]
+    # P3 global fixed recipe
+    out += ["## P3 global fixed recipe (single d* across 6 cells; vs mixup)", "",
+            "| d | mean R (6-cell) | mean Δ vs mixup | paired p |", "|---|---|---|---|"]
     mix_rows = {c: use.get((c, "mixup", 0.0), {}) for c in CELLS6}
     for d in DOSES:
         Rs, deltas = [], []
@@ -445,12 +448,13 @@ def mode_analyze():
             continue
         t, p = stats.ttest_rel(np.array(allx), np.array(ally))
         out.append(f"| d{d} | {np.mean(Rs):.4f} | {np.mean(deltas):+.4f} | {p:.4f} |")
-    out += ["", "（判据 P3：平均 ≥ mixup 平均 且 p ≥ 0.05 不显著更差，视为可用的统一配方）", ""]
+    out += ["", "(P3 criterion: mean >= the mixup mean and p >= 0.05 (not significantly worse) counts as a "
+                "usable unified recipe)", ""]
 
-    # P4 混合臂
-    out += ["## P4 混合臂 gen-mix（同剂量 vs gen；vs mixup）", "",
+    # P4 mixed arm
+    out += ["## P4 mixed arm gen-mix (same dose vs gen; vs mixup)", "",
             "| cell | mixup | " + " | ".join(f"gen-mix d{d}" for d in DOSES)
-            + " | 最优d | 同剂量≥gen? | ≥mixup? |", "",
+            + " | best d | same-dose >=gen? | >=mixup? |", "",
             "|---|" + "---|" * (2 + len(DOSES))]
     p4 = 0
     for cell in CELLS6:
@@ -474,15 +478,15 @@ def mode_analyze():
              if (cell, "gen-mix", d) in use else "—") for d in DOSES)
         out.append(f"| {cell} | {np.mean(list(mm.values())):.4f} | {cells_txt} | d{gd} | "
                    f"{'✅' if ok_gen else '❌'} | {'✅' if ok_mix else '❌'} |")
-    out += ["", f"**P4（最优剂量下 gen-mix ≥ gen 且 ≥ mixup）：{p4}/6 格**（判据 ≥4）", ""]
+    out += ["", f"**P4 (at the best dose, gen-mix >= gen and >= mixup): {p4}/6 cells** (criterion >=4)", ""]
 
-    # ---- 最终 SOTA 定稿对照（全局固定配方，跨 6 格 pooled 配对）
-    out += ["## 最终 SOTA 定稿对照（全局固定配方，跨 6 格 pooled）", "",
-            "| 配方 | 6格平均R | vs real-only | vs mixup |", "|---|---|---|---|"]
+    # ---- final SOTA recipe comparison (global fixed recipe, pooled pairing across the 6 cells)
+    out += ["## Final SOTA recipe comparison (global fixed recipe, pooled across the 6 cells)", "",
+            "| Recipe | 6-cell mean R | vs real-only | vs mixup |", "|---|---|---|---|"]
     base_x = {c: use.get((c, "real-only", 0.0), {}) for c in CELLS6}
     mix_x = {c: use.get((c, "mixup", 0.0), {}) for c in CELLS6}
     recipes = [("real-only", ("real-only", 0.0)), ("mixup", ("mixup", 0.0)),
-               ("gen-old d0.4(同剂量)", ("gen-old", 0.4))]
+               ("gen-old d0.4 (same dose)", ("gen-old", 0.4))]
     recipes += [(f"gen d{d}", ("gen", d)) for d in DOSES]
     recipes += [(f"gen-mix d{d}", ("gen-mix", d)) for d in DOSES]
     for name, key in recipes:
@@ -508,7 +512,7 @@ def mode_analyze():
     print(md)
     fp = RESULTS / ("sota_v19_report_clean.md" if clean else "sota_v19_report.md")
     fp.write_text(md, encoding="utf-8")
-    print(f"\n[analyze] 写入 {fp}", flush=True)
+    print(f"\n[analyze] wrote {fp}", flush=True)
 
 
 # ---------------------------------------------------------------- CLI

@@ -1,29 +1,37 @@
-"""论文4 · 缺口①③：HiGFA 忠实复现（E-C1 主对比 / E-C3 TCM 专项）
-依据 arXiv:2511.12547 (AAAI 2026) 官方代码 https://github.com/ZhiguangLuu/HiGFA
-（已 clone 至服务器 /tmp/HiGFA，逐参数对齐）。
+"""Paper 4 - gaps 1 & 3: HiGFA faithful reproduction (E-C1 main comparison / E-C3 TCM-specific)
+Based on arXiv:2511.12547 (AAAI 2026) official code https://github.com/ZhiguangLuu/HiGFA
+(cloned to /tmp/HiGFA on the server, aligned parameter by parameter).
 
-━━ 与原文一致（忠实保留，禁抽心）━━
-- 基座 BASE_MODEL="sd_v1.5"、CONTROLNET="canny"（control_v11p_sd15_canny，low=120/high=200）、SDEdit=0（从零生成）。
-- 层级引导三件套：
-  ① 文本引导 CFG：GUIDANCE_SCALE=7.5（全步恒定，原文 cfg schedule 被注释掉）；
-  ② 轮廓引导：ControlNet-canny，CONTROLNET_CONDITIONING_SCALE=1.0，
-     多样性增强 = 翻转（偶数张） + 旋转 ±15° + 薄板样条 TPS 形变（K_POINTS=15, PATCH_SIZE=16）；
-  ③ 细粒度分类器引导：NUM_INFERENCE_STEPS=30，BETA_STEP=10 → 末 10 步激活，
-     CG_GUIDANCE_SCALE=20.0；loss = CE(分类器(x0_hat), y) · cg · (1 − p_y)，
-     noise_pred += sqrt(beta_prod_t)·∇_latent loss；并把 CFG 与 ControlNet 尺度乘以分类器置信度 p_y
-     （置信度驱动的动态调制；原文改法见 pipeline_controlnet_stable_diffusion.py L1292-1379）。
-- 每原图生成 NUM_PER_IMAGE=2 张；DDIM 采样器。
+-- identical to the original (faithfully kept, no stripping) --
+- Backbone BASE_MODEL="sd_v1.5", CONTROLNET="canny" (control_v11p_sd15_canny, low=120/high=200), SDEdit=0
+  (generate from scratch).
+- Three-tier guidance:
+  (1) text guidance CFG: GUIDANCE_SCALE=7.5 (constant over all steps; the original cfg schedule is commented out);
+  (2) contour guidance: ControlNet-canny, CONTROLNET_CONDITIONING_SCALE=1.0,
+      diversity enhancement = flip (even indices) + rotate +-15 deg + thin-plate-spline TPS warp
+      (K_POINTS=15, PATCH_SIZE=16);
+  (3) fine-grained classifier guidance: NUM_INFERENCE_STEPS=30, BETA_STEP=10 -> active over the last 10 steps,
+      CG_GUIDANCE_SCALE=20.0; loss = CE(classifier(x0_hat), y) * cg * (1 - p_y),
+      noise_pred += sqrt(beta_prod_t) * grad(latent loss); and the CFG / ControlNet scales are multiplied by
+      the classifier confidence p_y (confidence-driven dynamic modulation; see the original
+      pipeline_controlnet_stable_diffusion.py L1292-1379).
+- NUM_PER_IMAGE=2 images per source image; DDIM sampler.
 
-━━ 离原文差异（显式标注；均为本生态链不可得或与全表对齐所需）━━
- (a) 引导分类器：原文 WSDAN_CAL(全量训练检查点) → 本地 ResNet-18 在 **support 集 few-shot 训练**
-     （原文 few-shot 变体亦用 few-shot 分类器；且 6 格面板的 WSDAN 检查点不可得）。
- (b) prompt：原文 GPT-4 数据集级 prompt 池随机采样 + 子类名注入 → 本轮用该类别的 DeepSeek 类级
-     prompt（同为 LLM 生成、类对齐；落 prompts_deepseek.json）。无类名格用域 prompt。
- (c) 过滤：原文 confidence/semantic 过滤 → 统一冷阈值过滤（与全表所有方法一致，保公平）。
- (d) 合成量：原文 40% 在线比例 + limit 2/图 → 严格等预算 1.4×n_train（与全表一致）；先按 2/图 生成，
-     再等量下采样到 1.4n 训练。
+-- deviations from the original (explicitly flagged; all needed because the resource is unavailable in this
+   ecosystem or to align with the whole table) --
+ (a) guidance classifier: original WSDAN_CAL (full-training checkpoint) -> local ResNet-18 trained few-shot
+     on the **support set** (the original few-shot variant also uses a few-shot classifier; the WSDAN
+     checkpoint for the 6-cell panel is unavailable).
+ (b) prompt: original samples randomly from a GPT-4 dataset-level prompt pool + injects subclass names ->
+     this round uses the DeepSeek class-level prompt for that class (also LLM-generated and class-aligned;
+     stored in prompts_deepseek.json). Cells without class names use the domain prompt.
+ (c) filter: original confidence/semantic filter -> unified cold-threshold filter (consistent with every
+     method in the table, for fairness).
+ (d) synthesis amount: original 40% online ratio + limit 2/image -> strictly equal budget 1.4xn_train
+     (consistent with the whole table); generate at 2/image first, then downsample equally to 1.4n for
+     training.
 
-用法（cwd=/root/paper4_dim_v10）：
+Usage (cwd=/root/paper4_dim_v10):
   python3 higfa.py --mode gen [--cells ...] [--smoke]
   python3 higfa.py --mode train --seeds 300:320 --workers 3
   python3 higfa.py --mode analyze --seeds 300:320
@@ -65,7 +73,7 @@ CELLS6 = ["dtd:40x2", "cifar100:100x5", "flowers102:102x2", "pets:37x2",
           "yinpian:65x2:t1", "lc25000:5x5"]
 K_RATIO = 1.4
 EPOCHS = 20
-# ---- HiGFA 原文超参（官方 run_aug_ours.py __main__）----
+# ---- HiGFA original hyper-parameters (official run_aug_ours.py __main__) ----
 STEPS = 30
 CFG = 7.5
 CG_SCALE = 20.0
@@ -91,7 +99,7 @@ def log(*a):
     print(*a, flush=True)
 
 
-# ============================ HiGFA 工具（逐字移植自官方 all_utils/utils.py） ============================
+# ==================== HiGFA utils (verbatim from official all_utils/utils.py) ====================
 def HWC3(x):
     x = x.astype(np.uint8)
     if x.ndim == 2:
@@ -198,14 +206,14 @@ def generate_tps_warp(canny_img_source, k_points=K_POINTS, patch_size=PATCH_SIZE
     if src_pts is None:
         return canny_img_source
     src_pts = select_farthest_points(src_pts, k_points, random_seed)
-    if len(src_pts) < 4 or len(set(src_pts)) < 4:      # 退化点集 → 跳过 TPS（防奇异矩阵）
+    if len(src_pts) < 4 or len(set(src_pts)) < 4:      # degenerate set -> skip TPS (avoid singular matrix)
         return canny_img_source
     dst_pts = [random_displacement_within_patch(p, patch_size, random_seed + i)
                for i, p in enumerate(src_pts)]
     try:
         warped = tps_transform_pytorch(gray, src_pts, dst_pts)
     except Exception:
-        return canny_img_source                        # kornia TPS 奇异 → 回退原轮廓
+        return canny_img_source                        # kornia TPS singular -> fall back to original contour
     _, warped = cv2.threshold(warped, 100, 255, cv2.THRESH_BINARY)
     return Image.fromarray(warped.astype(np.uint8))
 
@@ -238,7 +246,7 @@ def prompt_of(cell, label, names):
             "lc25000": "a microscopic histopathology image of human colon tissue"}.get(ds, "a photo")
 
 
-# ============================ 引导分类器 ============================
+# ============================ guidance classifier ============================
 def guidance_classifier(s_x, s_y, C, seed=7, epochs=30):
     m = LD.make_model(C, seed=seed)
     LD.train_and_eval(m, LD.TensorSet(s_x, s_y), LD.TensorSet(s_x, s_y),
@@ -249,7 +257,7 @@ def guidance_classifier(s_x, s_y, C, seed=7, epochs=30):
     return m
 
 
-# ============================ 生成 ============================
+# ============================ generation ============================
 def _load_pipe():
     import torch
     import gen_pool as GP
@@ -268,7 +276,8 @@ def _load_pipe():
 
 @torch.enable_grad()
 def _cg_step(pipe, cls_tf, classifier, lat, labels, cg_scale, noise_pred, t):
-    """逐字对齐官方 pipeline_controlnet_stable_diffusion.py::classifier_guidance_step（批量版）。"""
+    """Aligned line by line with the official
+    pipeline_controlnet_stable_diffusion.py::classifier_guidance_step (batch version)."""
     import torch
     import torch.nn.functional as F
     lat = lat.clone().detach().requires_grad_(True)
@@ -286,8 +295,9 @@ def _cg_step(pipe, cls_tf, classifier, lat, labels, cg_scale, noise_pred, t):
 
 @torch.no_grad()
 def higfa_sample(pipe, cls_tf, classifier, prompt, ctrl_pil, label, seed):
-    """HiGFA 采样（batch=1，与官方逐行对齐）：文本 CFG(7.5) + 轮廓 ControlNet(1.0)
-    + 末 BETA_STEP 步分类器引导(20.0) + 置信度调制（乘到 CFG 与 ControlNet 尺度，作用于后续步）。"""
+    """HiGFA sampling (batch=1, aligned line by line with the official code): text CFG(7.5) + contour
+    ControlNet(1.0) + classifier guidance(20.0) over the last BETA_STEP steps + confidence modulation
+    (multiplied into the CFG and ControlNet scales, applied to the following steps)."""
     import torch
     dev = pipe._execution_device
     do_cfg = CFG > 1.0
@@ -338,8 +348,9 @@ def gen_higfa(cell, smoke=False):
     names = class_names(c["dataset"], 128)
     per = 1 if smoke else NUM_PER_IMAGE
     K = int(round(K_RATIO * n_sup))
-    n_gen = min(4, K) if smoke else K           # 严格等预算 1.4n（原文 2/图 → 取前 ⌈1.4n/2⌉ 张原图各 2 张）
-    log(f"[gen] higfa {cell} n_gen={n_gen} (per_image={per}, n_sup={n_sup}; 等预算对齐) ")
+    # strictly equal budget 1.4n (original 2/image -> the first ceil(1.4n/2) sources, 2 images each)
+    n_gen = min(4, K) if smoke else K
+    log(f"[gen] higfa {cell} n_gen={n_gen} (per_image={per}, n_sup={n_sup}; equal-budget aligned) ")
     pipe = _load_pipe()
     classifier = guidance_classifier(s_x, s_y, C, seed=7, epochs=(3 if smoke else 30))
     cls_tf = T.Compose([T.Resize(int(224 / 0.875)), T.CenterCrop(224),
@@ -374,7 +385,7 @@ def gen_higfa(cell, smoke=False):
     f = POOLDIR / "higfa" / cell.replace(":", "_") / "pool.pt"
     f.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"x": gx, "y": gy, "method": "higfa", "cell": cell, "n_train": n_sup,
-                "note": "HiGFA(cfg7.5+Canny1.0+末10步cg20.0置信度调制) 2/图"}, f)
+                "note": "HiGFA(cfg7.5+Canny1.0+last-10-step cg20.0 confidence modulation) 2/image"}, f)
     log(f"[save] {f} {tuple(gx.shape)}")
     del pipe, classifier
     torch.cuda.empty_cache()
@@ -392,7 +403,7 @@ def mode_gen(cells, smoke):
     log("[gen] done")
 
 
-# ============================ 训练（等预算） ============================
+# ============================ training (equal budget) ============================
 def ppath(cell):
     return POOLDIR / "higfa" / cell.replace(":", "_") / "pool.pt"
 
@@ -460,7 +471,7 @@ def mode_train(cells, seeds, workers):
                     log(f"[{i+1}/{len(todo)}] ERR {pl}")
 
 
-# ============================ 分析 ============================
+# ============================ analysis ============================
 CELLS14 = ["dtd:40x2", "cifar100:100x5", "flowers102:102x2", "pets:37x2",
            "yinpian:65x2:t1", "lc25000:5x5"]
 
@@ -487,11 +498,11 @@ def mode_analyze(seeds_rng):
     def mean_of(g):
         return [float(np.mean(list(g(c).values()))) if g(c) else float("nan") for c in CELLS6]
 
-    w(f"# HiGFA 主对比（E-C1/E-C3）· fresh {seeds_rng} · 严格等预算 1.4n\n")
-    w("| 方法 | " + " | ".join(c.split(":")[0] for c in CELLS6) + " | 6格平均 |")
+    w(f"# HiGFA main comparison (E-C1/E-C3) · fresh {seeds_rng} · strictly equal budget 1.4n\n")
+    w("| Method | " + " | ".join(c.split(":")[0] for c in CELLS6) + " | 6-cell mean |")
     w("|---" * (len(CELLS6) + 2) + "|")
-    for nm, g in (("**本方 gen d1.4**", lambda c: ours.get(c, {})),
-                  ("HiGFA (忠实复现)", lambda c: new.get(c, {}))):
+    for nm, g in (("**ours gen d1.4**", lambda c: ours.get(c, {})),
+                  ("HiGFA (faithful reproduction)", lambda c: new.get(c, {}))):
         ms = mean_of(g)
         w(f"| {nm} | " + " | ".join("-" if not np.isfinite(x) else f"{x:.4f}" for x in ms) +
           f" | **{np.nanmean(ms):.4f}** |")
@@ -503,18 +514,20 @@ def mode_analyze(seeds_rng):
             continue
         av = np.array([a[s] for s in sd]); bv = np.array([b[s] for s in sd])
         per.append((c, float((av - bv).mean()))); x += av.tolist(); y += bv.tolist()
-    w("\n## 判据（预注册）\n")
+    w("\n## Criteria (pre-registered)\n")
     if len(x) >= 3:
         x, y = np.array(x), np.array(y)
         t, p = stats.ttest_rel(x, y)
         win = sum(1 for _, d in per if d > 0)
         yin = dict(per).get("yinpian:65x2:t1", float("nan"))
-        w(f"- 6格平均：本方 {x.mean():.4f} vs HiGFA {y.mean():.4f}，Δ={float((x-y).mean()):+.4f}, "
+        w(f"- 6-cell mean: ours {x.mean():.4f} vs HiGFA {y.mean():.4f}, Δ={float((x-y).mean()):+.4f}, "
           f"p={p:.3g} (n={len(x)})")
-        w(f"- 逐格胜：{win}/6")
-        w(f"- yinpian 主格 Δ={yin:+.4f}")
+        w(f"- per-cell wins: {win}/6")
+        w(f"- yinpian main cell Δ={yin:+.4f}")
         ok = (x.mean() > y.mean() and p < 0.05 and win >= 4 and yin > 0)
-        w(f"- **判定：{'本方显著胜 HiGFA（判据全满足）' if ok else '未满足全部判据（如实记录）'}**")
+        verdict = 'ours significantly beats HiGFA (all criteria met)' if ok else \
+                  'not all criteria met (recorded as is)'
+        w(f"- **Verdict: {verdict}**")
     (RESULTS / "higfa_report.md").write_text("\n".join(out), encoding="utf-8")
 
 

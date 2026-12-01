@@ -1,19 +1,21 @@
-"""论文4 v19-n 最终公平对比：**严格等合成预算**（堵"不等量"审稿洞）。
+"""Paper 4 v19-n final fair comparison: **strictly equal synthesis budget** (closing the "unequal amount" hole).
 
-发现的不公平（已修正）：
-  外部方法池 = 生成 1.4×n → 统一滤 20% → 实剩 1.12×n；
-  本方 = 滤过池中取足 1.4×n。
-  ⇒ 上轮全部外部对比，对手合成量少 20%。本脚本把**所有**方法在训练时
-     重采样（有放回，仅当池不足时）到**恰好 K=round(1.4·n_train)**，预算严格相等。
+Unfairness found (and fixed):
+  external method pool = 1.4xn generated -> uniformly filtered 20% -> 1.12xn actually left;
+  ours = take the full 1.4xn from the filtered pool.
+  => in the previous round all external comparisons left opponents 20% less synthesis. This script resamples
+     **all** methods at training time (with replacement, only when the pool is short) to **exactly
+     K=round(1.4*n_train)**, so the budget is strictly equal.
 
-臂：
-  ours        : real n + gen 1.4n（本方定稿，池=gen_pool_v19_s020）
-  rg/dafusion/diffusemix/diffmix/discl(抽心) : 上轮外部池，等预算重采样
-  saspa       : ControlNet-canny + IP-Adapter（真复现）
-  discl_clip  : DisCL 真内核（CLIP 过滤 + 全谱池，无课程）
-  discl_course: DisCL 真内核（CLIP 过滤 + 等量课程，两阶段都用全池、仅重复权重偏向不同档）
+Arms:
+  ours        : real n + gen 1.4n (ours final, pool=gen_pool_v19_s020)
+  rg/dafusion/diffusemix/diffmix/discl(stripped approximation) : previous external pools, equal-budget resampling
+  saspa       : ControlNet-canny + IP-Adapter (faithful reproduction)
+  discl_clip  : DisCL true kernel (CLIP filter + full-spectrum pool, no curriculum)
+  discl_course: DisCL true kernel (CLIP filter + equal-size curriculum, both stages use the full pool,
+                only the repetition weights favor different bands)
 
-用法（cwd=/root/paper4_dim_v10）：
+Usage (cwd=/root/paper4_dim_v10):
   python3 fair_final.py --mode train --seeds 300:320 --workers 3
   python3 fair_final.py --mode analyze --seeds 300:320
 """
@@ -67,7 +69,8 @@ def _pool(arm, cell):
 
 
 def equal_sample(n, K, seed):
-    """→ 长度 K 的索引；池足够则无放回取前 K（按类交错顺序已是均衡前缀），否则有放回补齐。"""
+    """-> indices of length K; if the pool suffices take the first K without replacement (the class
+    interleaved order is already a balanced prefix), otherwise pad with replacement."""
     rng = np.random.default_rng(seed)
     if n >= K:
         return np.arange(K)
@@ -99,7 +102,7 @@ def train_one(job):
             def samp(idx, k, sd):
                 r = np.random.default_rng(sd)
                 return torch.from_numpy(r.choice(idx.numpy(), size=k, replace=(k > len(idx))))
-            # 阶段1 偏向多样（多量取自 div），阶段2 偏向近真实
+            # stage 1 favors diversity (more drawn from div), stage 2 favors realism
             i1 = torch.cat([samp(div, K2, 1), samp(spec, K - K2, 2)])
             i2 = torch.cat([samp(div, K - K2, 3), samp(spec, K2, 4)])
             ds1 = LD.ConcatSet(LD.TensorSet(s_x, s_y), LD.TensorSet(gx[i1], gy[i1]))
@@ -165,13 +168,14 @@ def mode_analyze(seeds_rng):
     for r in csv.DictReader(open(RAW, encoding="utf-8")):
         if r["cell"] in CELLS6 and int(r["seed"]) in SEEDS:
             A.setdefault((r["cell"], r["arm"]), {})[int(r["seed"])] = float(r["acc"])
-    NAMES = [("ours", "**本方 gen d1.4（等预算）**"), ("saspa", "SaSPA 真复现"),
-             ("discl_clip", "DisCL 真内核·CLIP过滤+全谱"),
-             ("discl_course", "DisCL 真内核·CLIP+等量课程"),
-             ("discl_strip", "DisCL（上轮抽心近似）"), ("rg", "RG"), ("dafusion", "DA-Fusion"),
+    NAMES = [("ours", "**ours gen d1.4 (equal budget)**"), ("saspa", "SaSPA faithful reproduction"),
+             ("discl_clip", "DisCL true kernel · CLIP filter + full spectrum"),
+             ("discl_course", "DisCL true kernel · CLIP + equal-size curriculum"),
+             ("discl_strip", "DisCL (previous-round stripped approximation)"), ("rg", "RG"),
+             ("dafusion", "DA-Fusion"),
              ("diffusemix", "DiffuseMix"), ("diffmix", "Diff-Mix")]
-    print("# 最终公平对比（**严格等合成预算 1.4n**，fresh 300–319）\n")
-    print("| 方法 | " + " | ".join(c.split(":")[0] for c in CELLS6) + " | 6格平均 |")
+    print("# Final fair comparison (**strictly equal synthesis budget 1.4n**, fresh 300-319)\n")
+    print("| Method | " + " | ".join(c.split(":")[0] for c in CELLS6) + " | 6-cell mean |")
     print("|---" * (len(CELLS6) + 2) + "|")
     for arm, disp in NAMES:
         ms = [float(np.mean(list(A.get((c, arm), {}).values()))) if A.get((c, arm)) else float("nan")
@@ -180,7 +184,7 @@ def mode_analyze(seeds_rng):
             continue
         print(f"| {disp} | " + " | ".join(
             "-" if not np.isfinite(m) else f"{m:.4f}" for m in ms) + f" | **{np.nanmean(ms):.4f}** |")
-    print("\n| 对比（ours − 对方） | Δ | p | n | 逐格胜 |")
+    print("\n| Comparison (ours - opponent) | Δ | p | n | per-cell wins |")
     print("|---|---|---|---|---|")
     n_sig = 0
     for arm, disp in NAMES[1:]:
@@ -200,7 +204,7 @@ def mode_analyze(seeds_rng):
         n_sig += ok
         print(f"| vs {disp} | {float((x-y).mean()):+.4f} | {p:.3g} | {len(x)} | "
               f"{sum(1 for d in per if d>0)}/{len(per)} |")
-    print(f"\n**显著胜出 {n_sig}/{len(NAMES)-1} 个对手**")
+    print(f"\n**Significant wins over {n_sig}/{len(NAMES)-1} opponents**")
 
 
 def main():

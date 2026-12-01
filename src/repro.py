@@ -277,23 +277,25 @@ def class_names(cell: str) -> list[str]:
 
 
 # ---- herb-conditioned prompts (yinpian) ---------------------------------
-COLOR_MAP = [("紫红", "purplish red"), ("红棕", "reddish brown"), ("棕褐", "brown"),
-             ("黄棕", "yellowish brown"), ("灰褐", "grey brown"), ("灰棕", "grey brown"),
-             ("乌黑", "black"), ("黑", "black"), ("灰绿", "grey green"),
-             ("黄绿", "yellow green"), ("淡黄", "pale yellow"), ("黄白", "yellowish white"),
-             ("类白", "whitish"), ("白", "white"), ("红", "red"), ("黄", "yellow"),
-             ("灰", "grey"), ("绿", "green"), ("紫", "purple"), ("褐", "brown"),
-             ("棕", "brown"), ("橙", "orange")]
-TEX_MAP = [("纵皱纹", "longitudinal wrinkles"), ("横皱纹", "transverse wrinkles"),
-           ("皱缩", "wrinkled"), ("粗糙", "rough"), ("光滑", "smooth"),
-           ("柔毛", "fine hairs"), ("绒毛", "fuzzy hairs"), ("鳞片", "scaly"),
-           ("粉末", "powdery"), ("凹", "pitted"), ("裂", "cracked")]
-SHAPE_MAP = [("厚片", "thick slice"), ("薄片", "thin slice"), ("圆片", "round slice"),
-             ("球形", "spherical"), ("圆柱", "cylindrical"), ("圆锥", "conical"),
-             ("椭圆", "oval"), ("纺锤", "spindle shaped"), ("棒状", "rod shaped"),
-             ("块", "chunk"), ("丝", "shredded"), ("枝", "twig"), ("花", "flower"),
-             ("叶", "leaf"), ("果", "fruit"), ("种子", "seed"), ("皮", "bark"),
-             ("根", "root"), ("片", "slice"), ("圆", "round")]
+# The trait table (HERB_JSON) uses Chinese attribute terms, so the keyword maps are
+# kept in an optional sidecar file to keep this source file English-only:
+#   data/herb_keywords.json = {"color": [[term, "english phrase"], ...],
+#                              "texture": [...], "shape": [...]}
+# Override the path with HERB_KEYWORDS. If the sidecar is absent, attribute-based
+# prompts yield nothing and the generic default prompt is used.
+def _load_kw():
+    p = os.environ.get("HERB_KEYWORDS", str(DATA / "herb_keywords.json"))
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return ([tuple(x) for x in d.get("color", [])],
+                [tuple(x) for x in d.get("texture", [])],
+                [tuple(x) for x in d.get("shape", [])])
+    except Exception:
+        return [], [], []
+
+
+COLOR_MAP, TEX_MAP, SHAPE_MAP = _load_kw()
 
 
 def _pick(text: str, table, limit: int = 1) -> list[str]:
@@ -894,37 +896,37 @@ def cmd_pack(a):
     (root / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    readme = f"""# 饮片少样本数据集（SLAug 生成链路输出）
+    readme = f"""# Few-shot yinpian dataset (output of the SLAug generation pipeline)
 
-- 格：`{cell}`　类数 {len(names)}　支持集 {len(s_y)} 张　测试集 {len(t_y)} 张
-- 合成：{len(gy)} 张（K = 1.4n = {K}）；其中旧池弱扰动 {len(gy) - n_scr} 张，
-  从零条件生成 {n_scr} 张
-- 训练集合计：{len(s_y) + len(gy)} 张
+- Cell: `{cell}`  classes {len(names)}  support set {len(s_y)} images  test set {len(t_y)} images
+- Synthesis: {len(gy)} images (K = 1.4n = {K}); of which {len(gy) - n_scr} are weakly perturbed from the
+  old pool and {n_scr} are generated from scratch with a class condition
+- Train set total: {len(s_y) + len(gy)} images
 
-## 生成配方
-SD1.5 fp16，30 步，CFG 7.5，每张支持图 2 draws → 按与类质心余弦剔除最差 20%
-→ 类内 round-robin 排序 → 取前缀 K。
-- 旧池：无条件 img2img，空 prompt，strength=0.20（对应 v19 `uncond-gen.pt`）
-- scratch 池：从零 text2img，类条件 prompt（本机用性状表解析的英文 prompt 等价替代
-  服务器 `prompts_deepseek.json`）
+## Generation recipe
+SD1.5 fp16, 30 steps, CFG 7.5, 2 draws per support image -> drop the worst 20% by class-centroid cosine
+-> intra-class round-robin ordering -> take the prefix K.
+- Old pool: unconditional img2img, empty prompt, strength=0.20 (corresponds to v19 `uncond-gen.pt`)
+- scratch pool: from-scratch text2img, class-conditioned prompt (on this machine, equivalent English prompts
+  parsed from the trait table replace the server's `prompts_deepseek.json`)
 
-## 门控结果
-- 整格 R = max R_c = {summary['R_c_max']} ≥ 10 → 启用类级连续份额
-- 选中类：{', '.join(f'{k}({v})' for k, v in summary['selected_classes'].items()) or '无'}
-- 份额 s_c = 0.25 · clip(R_c/40, 0, 1)；未被选中的类保持旧池
+## Gating results
+- Whole-cell R = max R_c = {summary['R_c_max']} >= 10 -> class-level continuous share enabled
+- Selected classes: {', '.join(f'{k}({v})' for k, v in summary['selected_classes'].items()) or 'none'}
+- share s_c = 0.25 * clip(R_c/40, 0, 1); unselected classes keep the old pool
 
-## 目录
+## Layout
 ```
 dataset/train/<idx>_<pinyin>/   real_*.png | old_*.png | scratch_*.png
 dataset/test/<idx>_<pinyin>/    test_*.png
-dataset/metadata.csv            每张图的来源与类号
-pools/                          生成池原始张量（old / scratch）
-results/                        训练评测 CSV
-figs/                           三联图（若已生成）
-summary.json                    规模、门控、配方速查
+dataset/metadata.csv            source and class index of every image
+pools/                          raw tensors of the generation pools (old / scratch)
+results/                        training/evaluation CSVs
+figs/                           triplet figure (if already generated)
+summary.json                    quick reference for scale, gating, recipe
 ```
 
-## 复现
+## Reproduction
 ```powershell
 $env:TORCH_HOME=".cache/torch"
 $env:HF_ENDPOINT="https://hf-mirror.com"
@@ -935,9 +937,10 @@ python src/repro.py train --cells "{cell}" --arms real,old,scratch,slaug --seeds
 python src/repro.py pack  --cells "{cell}"
 ```
 
-## 与服务器结果的差异
-本包是在单卡 RTX 4060 上重跑的等价链路：随机种子、SD 精度、prompt 文本与服务器原池
-不同，故 FID / R_c / 下游精度会有小幅偏移；结论（弱扰动为主、门控仅影响少数类）不变。
+## Differences from the server results
+This package is an equivalent pipeline re-run on a single RTX 4060: random seed, SD precision and prompt
+text differ from the server's original pool, so FID / R_c / downstream accuracy shift slightly; the
+conclusions (weak perturbation dominates; gating affects only a few classes) are unchanged.
 """
     (root / "README.md").write_text(readme, encoding="utf-8")
 
